@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: line-grandpa-cleaner
+    runtime: docker
+    region: singapore
+    plan: free
+    envVars:
+      - key: LINE_CHANNEL_SECRET
+        sync: false
+      - key: LINE_CHANNEL_ACCESS_TOKEN
+        sync: false
+      - key: SNAPEDIT_API_KEY
+        sync: false
+      - key: BASE_URL
+        value: https://line-grandpa-cleaner.onrender.com
+      - key: TEXT_REMOVAL_ENGINE
+        value: snapedit
