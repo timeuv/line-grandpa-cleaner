@@ -218,11 +218,23 @@ def analyze_receipt_image(image_path: str) -> Optional[Dict[str, Any]]:
 }
 """
         import time
-        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64_image}},
+                ]
+            }],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+        models_to_try = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
         for m_name in models_to_try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={key}"
             for attempt in range(2):
-                res = requests.post(url, json=payload, timeout=20)
+                res = requests.post(url, json=payload, timeout=12)
                 if res.status_code == 200:
                     candidates = res.json().get("candidates", [])
                     if candidates:

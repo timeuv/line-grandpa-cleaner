@@ -219,37 +219,69 @@ def generate_cloud_text_mask(input_image_path: str, temp_mask_path: str) -> bool
         return True
 
     try:
+        import io
         import re
         import json
         import time
-        import google.generativeai as genai
+        import base64
         from PIL import ImageDraw
 
-        genai.configure(api_key=gemini_key)
         pil_img = Image.open(input_image_path).convert("RGB")
         w, h = pil_img.size
+
+        # Send a compact JPEG preview (max 768px) over REST for fast, reliable detection
+        preview = pil_img.copy()
+        preview.thumbnail((768, 768), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        preview.save(buf, format="JPEG", quality=85)
+        b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
 
         prompt = """Locate all text, words, captions, or typography overlaid on this image.
 Return ONLY a valid JSON array of objects where each item has "box_2d": [ymin, xmin, ymax, xmax] (normalized from 0 to 1000) and "label": the text.
 Include any drop shadows, outlines, highlights, or badge pills directly behind the text.
 If there is NO text at all, return []."""
 
-        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
-        boxes = []
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
+                ]
+            }],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+
+        models_to_try = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+        boxes = None
 
         for m_name in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={gemini_key}"
             for attempt in range(2):
                 try:
-                    model = genai.GenerativeModel(m_name)
-                    res = model.generate_content([prompt, pil_img])
-                    m = re.search(r"\[.*\]", res.text, re.DOTALL)
-                    boxes = json.loads(m.group(0)) if m else []
-                    if boxes:
+                    res = requests.post(url, json=payload, timeout=12)
+                    if res.status_code == 200:
+                        candidates = res.json().get("candidates", [])
+                        text_out = ""
+                        if candidates:
+                            parts = candidates[0].get("content", {}).get("parts", [])
+                            if parts:
+                                text_out = parts[0].get("text", "")
+                        m = re.search(r"\[.*\]", text_out, re.DOTALL)
+                        boxes = json.loads(m.group(0)) if m else []
+                        break
+                    elif res.status_code == 429:
+                        print(f"[Mask AI] {m_name} rate limited (429), retrying...")
+                        time.sleep(1.5)
+                    else:
+                        print(f"[Mask AI] {m_name} HTTP {res.status_code}: {res.text[:160]}")
                         break
                 except Exception as ex:
                     print(f"[Mask AI] {m_name} attempt {attempt+1} error: {ex}")
-                    time.sleep(2)
-            if boxes:
+                    time.sleep(1)
+            if boxes is not None:
                 break
 
         if not boxes:
