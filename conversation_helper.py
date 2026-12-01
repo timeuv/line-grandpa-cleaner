@@ -12,7 +12,6 @@ def get_grandson_reply(user_message: str, user_name: str = "") -> str:
         try:
             import google.generativeai as genai
             genai.configure(api_key=gemini_key)
-            model = genai.GenerativeModel("gemini-1.5-flash")
 
             system_prompt = (
                 "คุณคือ 'หลาน' ที่รักและเคารพผู้ใหญ่ในครอบครัวมากๆ (คุณตา/คุณยาย) พูดจาไพเราะ สุภาพ อบอุ่น มีหางเสียง 'ครับ/ครับผม' "
@@ -20,9 +19,14 @@ def get_grandson_reply(user_message: str, user_name: str = "") -> str:
                 "ไม่จำเป็นต้องระบุชื่อว่าเป็นคุณตาหรือคุณยาย เพื่อให้ใช้ได้ทั้งคุณตาและคุณยาย "
                 "และตบท้ายอย่างอ่อนโยนว่าถ้ามีรูปภาพอะไรอยากให้หลานช่วยลบข้อความ ส่งมาให้หลานได้ตลอดเวลาเลยนะครับ"
             )
-            response = model.generate_content(f"{system_prompt}\n\nข้อความจากผู้ใหญ่ในครอบครัว: {user_message}")
-            if response and response.text:
-                return response.text.strip()
+            for m_name in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]:
+                try:
+                    model = genai.GenerativeModel(m_name)
+                    response = model.generate_content(f"{system_prompt}\n\nข้อความจากผู้ใหญ่ในครอบครัว: {user_message}")
+                    if response and response.text:
+                        return response.text.strip()
+                except Exception as inner_e:
+                    print(f"[Conversation] {m_name} error: {inner_e}")
         except Exception as e:
             print(f"[Conversation] Gemini API error, falling back to smart presets: {e}")
 
