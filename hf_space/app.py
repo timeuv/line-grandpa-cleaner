@@ -19,8 +19,6 @@ from dotenv import load_dotenv
 
 from text_cleaner import remove_text_from_image, get_lama_model
 from conversation_helper import get_grandson_reply, get_sticker_reply
-import slip_manager
-import expense_tracker
 
 # Load .env if present (local dev); on HF Spaces secrets/vars come from environment
 load_dotenv()
@@ -34,11 +32,11 @@ def get_base_url() -> str:
     return url.strip("'\"").rstrip("/")
 
 
-# Setup directory for serving processed images (using /images/ to avoid colliding with Gradio /static)
+# Directory for serving processed images (using /images/ to avoid colliding with Gradio /static)
 STATIC_DIR = Path(__file__).parent / "cleaned_images"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
-# Preload Big-LaMa weights on CPU at startup so first LINE message is fast (no CUDA touched)
+# Preload Big-LaMa weights on CPU at startup so first LINE photo is fast (no CUDA touched)
 print("[Startup] Preloading Big-LaMa (CPU) weights...")
 get_lama_model()
 
@@ -159,7 +157,6 @@ async def health_check():
 
 @app.api_route("/images/{filename}", methods=["GET", "HEAD"])
 async def serve_cleaned_image(filename: str):
-    # Prevent path traversal
     safe_name = Path(filename).name
     target = STATIC_DIR / safe_name
     if not target.exists() or not target.is_file():
@@ -283,9 +280,7 @@ async def home():
                 <div>LINE Access Token: {'✅ ตั้งค่าแล้ว' if LINE_CHANNEL_ACCESS_TOKEN else '❌ ยังไม่ได้ใส่'}</div>
                 <div>LINE Channel Secret: {'✅ ตั้งค่าแล้ว' if LINE_CHANNEL_SECRET else '❌ ยังไม่ได้ใส่'}</div>
                 <div>Public BASE_URL: {'✅ ' + base_url if base_url else '❌ ยังไม่ได้ใส่'}</div>
-                <div>ลบตัวหนังสือในรูป: ✅ Gemini Mask + Big-LaMa ({engine_name}) — ฟรี 100%</div>
-                <div>ระบบอ่านสลิปเงินช่วยเหลือ (Gemini): {'✅ เปิดใช้งาน' if os.getenv('GEMINI_API_KEY') else '❌ ยังไม่ได้ใส่'}</div>
-                <div>สมุดบันทึกรายรับ-รายจ่าย (LINE): ✅ พร้อมใช้งานในแชททันที</div>
+                <div>ระบบลบข้อความในรูป: ✅ Gemini Mask + Big-LaMa ({engine_name}) — ฟรี 100%</div>
             </div>
 
             <div class="footer">
@@ -298,48 +293,18 @@ async def home():
 
 
 def process_image_and_reply(image_id: str, reply_token: str, chat_id: str):
-    """Background processor for image inpainting or bank slip / receipt tracking."""
+    """Downloads image from LINE, removes overlaid text, and replies with cleaned image."""
     base_url = get_base_url()
     unique_id = uuid.uuid4().hex[:10]
     raw_img_path = str(STATIC_DIR / f"raw_{unique_id}.jpg")
     cleaned_img_path = str(STATIC_DIR / f"clean_{unique_id}.jpg")
 
-    # 1. Download image from LINE
     if not download_line_image(image_id, raw_img_path):
         reply_line_messages(reply_token, [
             {"type": "text", "text": "ขออภัยครับผม หลานดาวน์โหลดรูปภาพไม่สำเร็จ รบกวนลองส่งใหม่อีกครั้งนะครับผม 🙏"}
         ])
         return
 
-    # 2. Check if the image is a bank transfer slip
-    try:
-        slip_summary = slip_manager.process_slip(raw_img_path, user_id=chat_id)
-        if slip_summary:
-            print(f"[SlipManager] Successfully processed bank slip for {chat_id}")
-            reply_line_messages(reply_token, [{"type": "text", "text": slip_summary}])
-            try:
-                os.remove(raw_img_path)
-            except Exception:
-                pass
-            return
-    except Exception as e:
-        print(f"[SlipManager Error] {e}")
-
-    # 2.5 Check if the image is a store receipt or bill
-    try:
-        receipt_summary = expense_tracker.handle_receipt_image(raw_img_path)
-        if receipt_summary:
-            print(f"[ExpenseTracker] Successfully processed receipt for {chat_id}")
-            reply_line_messages(reply_token, [{"type": "text", "text": receipt_summary}])
-            try:
-                os.remove(raw_img_path)
-            except Exception:
-                pass
-            return
-    except Exception as e:
-        print(f"[ExpenseTracker Error] {e}")
-
-    # 3. Not a slip/receipt -> Process as greeting/nature photo text removal
     cleaned_success = remove_text_from_image(raw_img_path, cleaned_img_path)
 
     try:
@@ -353,7 +318,6 @@ def process_image_and_reply(image_id: str, reply_token: str, chat_id: str):
         ])
         return
 
-    # 4. Construct public image URL
     image_url = f"{base_url}/images/clean_{unique_id}.jpg"
     print(f"[LINE Reply] Sending cleaned image back: {image_url}")
 
@@ -383,7 +347,6 @@ async def line_webhook(
     body_bytes = await request.body()
     body_text = body_bytes.decode("utf-8")
 
-    # Strict signature verification when secret is configured
     if LINE_CHANNEL_SECRET:
         if not verify_line_signature(body_bytes, x_line_signature or "", LINE_CHANNEL_SECRET):
             print("[LINE Security] Signature verification failed.")
@@ -412,16 +375,8 @@ async def line_webhook(
 
             elif msg_type == "text":
                 user_text = msg.get("text", "")
-                slip_cmd_reply = slip_manager.handle_text_command(user_text, user_id=user_id)
-                if slip_cmd_reply:
-                    reply_line_messages(reply_token, [{"type": "text", "text": slip_cmd_reply}])
-                else:
-                    expense_reply = expense_tracker.handle_expense_text(user_text)
-                    if expense_reply:
-                        reply_line_messages(reply_token, [{"type": "text", "text": expense_reply}])
-                    else:
-                        reply_text = get_grandson_reply(user_text)
-                        reply_line_messages(reply_token, [{"type": "text", "text": reply_text}])
+                reply_text = get_grandson_reply(user_text)
+                reply_line_messages(reply_token, [{"type": "text", "text": reply_text}])
 
             elif msg_type == "sticker":
                 reply_text = get_sticker_reply()
